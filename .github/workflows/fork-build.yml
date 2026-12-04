@@ -3,12 +3,12 @@ name: Fork Build
 # 本仓库（fork）自用构建流水线。
 #
 # 与上游 .github/workflows/ci.yml 的分工：
-#   - ci.yml        保持上游原样，不修改、不启用（否则推 dev 会自动发 dev-test Release，
-#                   推 master 会自动打 tag 发正式 Release，都会污染本 fork）
+#   - ci.yml        保持上游原样，不在 GitHub 上启用（它推 master 会自动打 tag 发正式
+#                   Release、推 dev 会自动发 dev-test Release，都会污染本 fork）
 #   - fork-build.yml 本文件：只构建 + 上传 artifact，绝不创建 Release / tag
 #
 # 触发：
-#   - 推送到 dev 分支（本 fork 的开发分支）
+#   - 推送到 master 分支（本 fork 唯一的工作分支）
 #   - 手动 workflow_dispatch（可选指定分支）
 #
 # 签名：
@@ -18,7 +18,7 @@ name: Fork Build
 on:
   push:
     branches:
-      - dev
+      - master
     paths-ignore:
       - '**/*.md'
       - '**/*.txt'
