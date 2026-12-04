@@ -58,6 +58,7 @@ import androidx.compose.foundation.clickable
 import androidx.core.net.toUri
 import androidx.lifecycle.lifecycleScope
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.OutlinedTextField
 import coil3.compose.AsyncImage
 import com.composables.icons.materialsymbols.MaterialSymbols
 import com.composables.icons.materialsymbols.outlined.Account_circle
@@ -240,6 +241,13 @@ fun SettingsPager(
                     icon = MaterialSymbols.Outlined.Palette,
                     onClick = { com.Johnny.wcx.features.items.beautify.ThemeStore.onClick(context) },
                 )
+            }
+        }
+
+        item {
+            MiuixSmallTitle(text = "入口", modifier = Modifier.padding(top = 12.dp))
+            SoftCard(contentPadding = 0, modifier = Modifier.fillMaxWidth()) {
+                SettingsChatCommandPreference()
             }
         }
 
@@ -685,6 +693,69 @@ private fun SeedColorPickerDialog(show: Boolean, onDismiss: () -> Unit) {
 // ---------------------------------------------------------------------------
 //  Preference helper composables
 // ---------------------------------------------------------------------------
+
+@Composable
+private fun SettingsChatCommandPreference() {
+    var currentCommand by remember { mutableStateOf(Preferences.settingsChatCommand) }
+    var draft by remember { mutableStateOf(currentCommand) }
+    var showDialog by remember { mutableStateOf(false) }
+
+    PrefArrow(
+        title = "聊天入口口令",
+        summary = "在微信聊天输入框输入 #$currentCommand，无需发送",
+        icon = MaterialSymbols.Outlined.Rule_settings,
+        onClick = {
+            draft = currentCommand
+            showDialog = true
+        },
+    )
+
+    if (!showDialog) return
+    val command = draft.trim().removePrefix("#")
+    val error = when {
+        command.isEmpty() -> "口令不能为空"
+        command.any { it.isWhitespace() || it.isISOControl() || it == '#' } ->
+            "口令不能包含空格、控制字符或额外的 #"
+        listOf("show", "hide").any { it.startsWith(command) || command.startsWith(it) } ->
+            "此口令与 #show 或 #hide 冲突"
+        else -> null
+    }
+
+    WindowDialog(show = showDialog, title = "聊天入口口令", onDismissRequest = { showDialog = false }) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            OutlinedTextField(
+                value = draft,
+                onValueChange = { draft = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("口令，可带 #") },
+                singleLine = true,
+                isError = error != null,
+                supportingText = { Text(error ?: "保存后输入 #$command 打开设置") },
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(
+                    text = "恢复默认",
+                    onClick = { draft = Preferences.DEFAULT_SETTINGS_CHAT_COMMAND },
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(text = "取消", onClick = { showDialog = false }, modifier = Modifier.weight(1f))
+                TextButton(
+                    text = "保存",
+                    onClick = {
+                        if (error == null) {
+                            Preferences.settingsChatCommand = command
+                            currentCommand = command
+                            showDialog = false
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                    enabled = error == null,
+                )
+            }
+        }
+    }
+}
 
 @Composable
 private fun PrefSwitch(
