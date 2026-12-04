@@ -36,16 +36,16 @@ upstream → https://github.com/Johnny520/wcx.git    (原作者)
 
 ### 1. 拉上游更新（最常用）
 
-想跟最新功能（上游 `dev`）：
+默认跟上游正式版（`upstream/master`，稳）：
 
 ```bash
 scripts\sync-upstream.bat
 ```
 
-想跟正式版（上游 `master`，更稳）：
+想提前拿新功能（`upstream/dev`，可能带 bug）：
 
 ```bash
-scripts\sync-upstream.bat --stable
+scripts\sync-upstream.bat --dev
 ```
 
 脚本会自动：检查在 master 分支 → 检查工作区干净 → `git fetch upstream --tags` →
@@ -69,17 +69,20 @@ git commit -m "fork: 改默认主题为深色"
 
 同步上游时如果冲突，一眼能看出哪是我们的改动。
 
-### 3. 自己想先发版
+### 3. 自己想先发版（非必要不做）
 
 上游 `dev` 有新功能但还没发正式版，你想先出包：
 
 ```bash
 git checkout master
-scripts\sync-upstream.bat          # 拉 upstream/dev
+scripts\sync-upstream.bat --dev    # 拉 upstream/dev
 # 需要的话改 versionCode / versionName
 git commit -am "fork: 基于 upstream/dev 自建版本"
 git push origin master             # 自动构建出包
 ```
+
+> 拉 dev 意味着接受上游还没发布的不稳定代码。非必要不要拉，等上游发版后
+> `scripts\sync-upstream.bat` 即可。
 
 ### 4. 想看上游最近加了什么
 

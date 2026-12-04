@@ -1,17 +1,16 @@
 @echo off
 REM 把上游的更新合并进本地 master 分支
-REM 用法: scripts\sync-upstream.bat              合并 upstream/dev（有新功能）
-REM       scripts\sync-upstream.bat --stable     合并 upstream/master（正式版快照，更稳）
+REM 用法: scripts\sync-upstream.bat              合并 upstream/master（正式版，默认）
+REM       scripts\sync-upstream.bat --dev        合并 upstream/dev（有新功能但可能带 bug）
 REM       scripts\sync-upstream.bat --rebase     用 rebase 代替 merge
 
 setlocal
 cd /d "%~dp0.."
 
-set SOURCE=dev
+set SOURCE=master
 set MODE=merge
 for %%a in (%*) do (
     if "%%a"=="--rebase" set MODE=rebase
-    if "%%a"=="--stable" set SOURCE=master
     if "%%a"=="--dev"    set SOURCE=dev
 )
 

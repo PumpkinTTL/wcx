@@ -2,19 +2,18 @@
 # 把上游的更新合并进本地 master 分支
 #
 # 用法:
-#   ./scripts/sync-upstream.sh              # 合并 upstream/dev（上游活跃分支，有新功能）
-#   ./scripts/sync-upstream.sh --stable     # 合并 upstream/master（上游正式版快照，更稳）
+#   ./scripts/sync-upstream.sh              # 合并 upstream/master（上游正式版，默认）
+#   ./scripts/sync-upstream.sh --dev        # 合并 upstream/dev（上游活跃开发，有新功能但可能带 bug）
 #   ./scripts/sync-upstream.sh --rebase     # 用 rebase 代替 merge
 #
 # 前置: git remote add upstream https://github.com/Johnny520/wcx.git
 set -e
 
 REBASE=0
-SOURCE="dev"
+SOURCE="master"
 for arg in "$@"; do
     case "$arg" in
         --rebase) REBASE=1 ;;
-        --stable) SOURCE="master" ;;
         --dev)    SOURCE="dev" ;;
         *) echo "未知参数: $arg"; exit 1 ;;
     esac
