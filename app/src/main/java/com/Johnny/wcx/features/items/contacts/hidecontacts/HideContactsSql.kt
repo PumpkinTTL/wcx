@@ -20,7 +20,8 @@ private const val TAG = "HideContacts.Sql"
  * Two paths bypass the wrapper and are handled separately:
  * - FTS (global search) issues its reads via `com.tencent.wcdb.database.SQLiteDatabase
  *   .rawQueryWithFactory` — see [installFtsHook].
- * - The Moments feed goes through `WeDatabaseListenerApi`, which calls [rewriteMomentsFeedSql].
+ * - The Moments feed can go through WCDB or directly through SnsSqliteDB. Both paths call
+ *   [rewriteMomentsFeedSql].
  *
  * Bind arguments are always passed separately from the SQL text, so injecting literal
  * `NOT IN ('...')` predicates is safe everywhere here.
@@ -466,32 +467,36 @@ private fun wrapWithNotIn(sql: String, column: String, hidden: Set<String>): Str
 
 // ── moments feed ─────────────────────────────────────────────────────────────────────────────
 
-// 在朋友圈信息流中隐藏被隐藏联系人发布的朋友圈; EnhanceQuery 会把信息流标记替换为 (1=1)
-private const val FEED_MARKER_RAW = "(sourceType & 2 != 0 )"
-private const val FEED_MARKER_ENHANCED = "(1=1)"
+private val momentsFeedSelect = Regex(
+    """^\s*SELECT\s+(?:\*\s*,\s*rowid|rowid\s*,\s*\*)\s+FROM\s+SnsInfo\s+WHERE\s+""",
+    RegexOption.IGNORE_CASE,
+)
+
+// Legacy, EnhanceQuery, and the newer timeline (including Hchat's extra parentheses).
+private val momentsFeedPredicate = Regex(
+    """^(?:\(\s*(?:SnsInfo\.)?sourceType\s*&\s*2\s*(?:!=|<>)\s*0\s*\)|""" +
+        """\(\s*1\s*=\s*1\s*\)|""" +
+        """\(?\s*\(\s*(?:SnsInfo\.)?sourceType\s*&\s*2\s*\)\s*(?:!=|<>)\s*0\s*\)?)(?=\s|;|$)""",
+    RegexOption.IGNORE_CASE,
+)
+
+private val momentsProfilePredicate = Regex("""\b(?:SnsInfo\.)?userName\s*=""", RegexOption.IGNORE_CASE)
+private val momentsFeedTail = Regex(
+    """'(?:''|[^'])*'|\s+(?:(?:ORDER|GROUP)\s+BY|LIMIT)\b|;""",
+    RegexOption.IGNORE_CASE,
+)
+private const val MOMENTS_HIDDEN_CONTACT_FILTER = "/* wcx:hidden-contacts */"
 
 /** Called from `HideContacts.onQuery`; returns null to leave the query untouched. */
 internal fun rewriteMomentsFeedSql(sql: String, hidden: Set<String>): String? {
-    if (hidden.isEmpty()) return null
+    if (hidden.isEmpty() || sql.contains(MOMENTS_HIDDEN_CONTACT_FILTER)) return null
+    val whereStart = (momentsFeedSelect.find(sql) ?: return null).range.last + 1
+    val whereEnd = momentsFeedTail.findAll(sql, whereStart)
+        .firstOrNull { !it.value.startsWith('\'') }
+        ?.range?.first ?: sql.length
+    val predicate = sql.substring(whereStart, whereEnd).trimEnd()
+    if (!momentsFeedPredicate.containsMatchIn(predicate) || momentsProfilePredicate.containsMatchIn(predicate)) return null
 
-    // 只处理主信息流查询: 排除个人主页 (userName=) 与已注入的查询
-    if (!sql.contains("from SnsInfo", false)) return null
-    if (sql.contains("SnsInfo.userName=", false)) return null
-    if (sql.contains("SnsInfo.userName not in", true)) return null
-
-    val filter = " AND SnsInfo.userName NOT IN (${hidden.toSqlList()}) "
-
-    val rewritten = when {
-        sql.contains(FEED_MARKER_RAW) ->
-            sql.replaceFirst(FEED_MARKER_RAW, FEED_MARKER_RAW + filter)
-
-        // EnhanceQuery 先执行时, 信息流标记已变为 (1=1); 个人主页不会出现该精确形式
-        sql.contains(FEED_MARKER_ENHANCED) ->
-            sql.replaceFirst(FEED_MARKER_ENHANCED, FEED_MARKER_ENHANCED + filter)
-
-        else -> return null
-    }
-
-    WeLogger.i(TAG, "hid ${hidden.size} contacts from moments feed")
-    return rewritten
+    val filter = "$MOMENTS_HIDDEN_CONTACT_FILTER SnsInfo.userName NOT IN (${hidden.toSqlList()})"
+    return "${sql.substring(0, whereStart)}($predicate) AND $filter${sql.substring(whereEnd)}"
 }

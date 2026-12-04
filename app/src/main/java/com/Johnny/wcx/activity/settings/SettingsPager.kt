@@ -712,12 +712,12 @@ private fun SettingsChatCommandPreference() {
 
     if (!showDialog) return
     val command = draft.trim().removePrefix("#")
+    val conflictingCommand = Preferences.conflictingSettingsChatCommand(command)
     val error = when {
         command.isEmpty() -> "口令不能为空"
         command.any { it.isWhitespace() || it.isISOControl() || it == '#' } ->
             "口令不能包含空格、控制字符或额外的 #"
-        listOf("show", "hide").any { it.startsWith(command) || command.startsWith(it) } ->
-            "此口令与 #show 或 #hide 冲突"
+        conflictingCommand != null -> "此口令与 $conflictingCommand 冲突"
         else -> null
     }
 

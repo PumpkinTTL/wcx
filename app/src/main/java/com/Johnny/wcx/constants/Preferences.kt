@@ -11,6 +11,19 @@ object Preferences {
     const val MATCH_GENERIC_WXID_EXP = "match_generic_wxid"
     const val DEFAULT_SETTINGS_CHAT_COMMAND = "wcx"
 
+    internal const val HIDDEN_CONTACT_ADD = "#add"
+    internal const val HIDDEN_CONTACT_DELETE = "#del"
+    internal const val HIDDEN_CONTACT_SHOW = "#show"
+    internal const val HIDDEN_CONTACT_HIDE = "#hide"
+    private val hiddenContactCommands = listOf(
+        HIDDEN_CONTACT_ADD, HIDDEN_CONTACT_DELETE, HIDDEN_CONTACT_SHOW, HIDDEN_CONTACT_HIDE,
+    )
+
+    internal fun conflictingSettingsChatCommand(command: String): String? {
+        val trigger = "#$command"
+        return hiddenContactCommands.firstOrNull { it.startsWith(trigger) || trigger.startsWith(it) }
+    }
+
     /** 「密友功能」分类总开关：关闭时该分类下所有功能都不加载（各功能自身开关状态保留）。 */
     const val HIDDEN_CONTACTS_MASTER_ENABLED = "hidden_contacts_master_enabled"
 
@@ -30,7 +43,11 @@ object Preferences {
     var verboseLog by prefOption(VERBOSE_LOG, false)
     var noDexResolve by prefOption(NO_DEX_RESOLVE, false)
     var showStartupToast by prefOption(SHOW_STARTUP_TOAST, false)
-    var settingsChatCommand by prefOption("settings_chat_command", DEFAULT_SETTINGS_CHAT_COMMAND)
+    private var storedSettingsChatCommand by prefOption("settings_chat_command", DEFAULT_SETTINGS_CHAT_COMMAND)
+    var settingsChatCommand
+        get() = storedSettingsChatCommand.takeUnless { conflictingSettingsChatCommand(it) != null }
+            ?: DEFAULT_SETTINGS_CHAT_COMMAND
+        set(value) { storedSettingsChatCommand = value }
     var resetDexCacheOnHotUpdate by prefOption(RESET_DEX_ON_HOT_UPDATE, false)
 
     // ALWAYS check whether sender is group chat!!!

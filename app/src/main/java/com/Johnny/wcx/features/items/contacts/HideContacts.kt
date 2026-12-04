@@ -37,10 +37,12 @@ import dev.ujhhgtg.reflekt.reflekt
 import dev.ujhhgtg.reflekt.utils.isSubclassOf
 import com.Johnny.wcx.dexkit.abc.IResolveDex
 import com.Johnny.wcx.dexkit.dsl.dexMethod
+import com.Johnny.wcx.features.api.core.WeApi
 import com.Johnny.wcx.features.api.core.WeConversationApi
 import com.Johnny.wcx.features.api.core.WeDatabaseApi
 import com.Johnny.wcx.features.api.core.WeDatabaseListenerApi
 import com.Johnny.wcx.features.api.ui.WeChatInputBarApi
+import com.Johnny.wcx.features.api.ui.WeCurrentConversationApi
 import com.Johnny.wcx.features.api.ui.WeMainActivityBeautifyApi
 import com.Johnny.wcx.features.core.ClickableFeature
 import com.Johnny.wcx.features.core.Feature
@@ -68,9 +70,11 @@ import com.Johnny.wcx.ui.content.m3.TextFieldDialogWidget
 import com.Johnny.wcx.ui.utils.showComposeDialog
 import com.Johnny.wcx.utils.HostInfo
 import com.Johnny.wcx.utils.WeLogger
+import com.Johnny.wcx.utils.android.baseActivity
 import com.Johnny.wcx.utils.android.getSystemService
 import com.Johnny.wcx.utils.android.showToast
 import com.Johnny.wcx.utils.now
+import com.Johnny.wcx.utils.strings.isGroupChatWxId
 import android.util.Base64
 import com.Johnny.wcx.constants.Preferences
 import org.json.JSONArray
@@ -379,6 +383,11 @@ object HideContacts : ClickableFeature(), IResolveDex, WeChatInputBarApi.IInputB
         // --- moments feed ---
 
         WeDatabaseListenerApi.addListener(this)
+        // Run after the Hchat contact filter so its own author condition is preserved.
+        if (!methodSnsStorageRawQuery.isPlaceholder) methodSnsStorageRawQuery.hookBefore(priority = 49) {
+            val sql = args[0] as? String ?: return@hookBefore
+            onQuery(sql)?.let { args[0] = it }
+        }
 
         // --- notification ---
         //
@@ -414,17 +423,12 @@ object HideContacts : ClickableFeature(), IResolveDex, WeChatInputBarApi.IInputB
     }
 
     /**
-     * Toggles the temporary-show state. Mirrors the `#show` / `#hide` input-bar commands for
-     * use by gesture-based triggers (e.g. triple-clicking the main-screen title).
-     */
-    /**
      * 临时显示 [minutes] 分钟后自动恢复隐藏（搜索框指令触发）。
      *
      * 与 `#show` / `#hide` / 三击标题共用 [temporarilyShown]，重复触发会重置计时。
      */
     internal fun temporarilyShowFor(context: Context, minutes: Int) {
-        temporarilyShown = true
-        WeConversationApi.reloadConversations()
+        setTemporarilyShown(true)
 
         val app = context.applicationContext
         val delayMs = minutes.coerceIn(1, 1440) * 60_000L
@@ -433,8 +437,7 @@ object HideContacts : ClickableFeature(), IResolveDex, WeChatInputBarApi.IInputB
         autoRestoreHandler.postDelayed({
             autoRestorePosted = false
             if (!temporarilyShown) return@postDelayed
-            temporarilyShown = false
-            WeConversationApi.reloadConversations()
+            setTemporarilyShown(false)
             runCatching { showToast(app, "临时显示已到期，已恢复隐藏") }
         }, delayMs)
 
@@ -442,14 +445,9 @@ object HideContacts : ClickableFeature(), IResolveDex, WeChatInputBarApi.IInputB
     }
 
     internal fun toggleTemporarilyShown(context: Context) {
-        if (temporarilyShown) {
-            temporarilyShown = false
-            showToast(context, ("已恢复隐藏联系人"))
-        } else {
-            temporarilyShown = true
-            showToast(context, ("已临时显示所有隐藏的联系人"))
-        }
-        WeConversationApi.reloadConversations()
+        val shown = !temporarilyShown
+        setTemporarilyShown(shown)
+        showToast(context, if (shown) "已临时显示所有隐藏的联系人" else "已恢复隐藏联系人")
     }
 
     /**
@@ -464,14 +462,19 @@ object HideContacts : ClickableFeature(), IResolveDex, WeChatInputBarApi.IInputB
      * scheduled fire time.
      */
     internal fun setTemporarilyShown(shown: Boolean) {
+        if (!shown && autoRestorePosted) {
+            autoRestoreHandler.removeCallbacksAndMessages(null)
+            autoRestorePosted = false
+        }
         if (temporarilyShown == shown) return
         temporarilyShown = shown
         WeConversationApi.reloadConversations()
     }
 
     override fun onTextChanged(chatFooter: ChatFooter, text: String) {
+        if (!Preferences.hiddenContactsMasterEnabled) return
         when (text) {
-            "#show" -> {
+            Preferences.HIDDEN_CONTACT_SHOW -> {
                 chatFooter.lastText = ""
                 if (temporarilyShown) {
                     showToast(
@@ -480,35 +483,60 @@ object HideContacts : ClickableFeature(), IResolveDex, WeChatInputBarApi.IInputB
                     )
                     return
                 }
-                temporarilyShown = true
+                setTemporarilyShown(true)
                 showToast(
                     chatFooter.context,
                     ("已临时显示所有隐藏的联系人，输入 #hide 恢复隐藏"),
                 )
-                WeConversationApi.reloadConversations()
             }
 
-            "#hide" -> {
+            Preferences.HIDDEN_CONTACT_HIDE -> {
+                val wxId = currentChatTarget(chatFooter)
                 chatFooter.lastText = ""
-                if (!temporarilyShown) {
-                    showToast(
-                        chatFooter.context,
-                        ("没有需要恢复的隐藏联系人"),
-                    )
-                    return
+                setTemporarilyShown(false)
+                if (wxId != null && isHiddenNow(wxId)) {
+                    leaveHiddenChat(chatFooter, wxId)
                 }
-                temporarilyShown = false
-                showToast(
-                    chatFooter.context,
-                    ("已恢复隐藏联系人"),
-                )
-                WeConversationApi.reloadConversations()
+            }
+
+            Preferences.HIDDEN_CONTACT_ADD, Preferences.HIDDEN_CONTACT_DELETE -> {
+                val wxId = currentChatTarget(chatFooter)
+                chatFooter.lastText = ""
+                if (wxId == null || wxId.isGroupChatWxId || wxId == WeApi.selfWxId) return
+                val contacts = hiddenContacts
+                if (text == Preferences.HIDDEN_CONTACT_ADD) {
+                    if (wxId !in contacts && WeDatabaseApi.getFriend(wxId)?.wxId == wxId) {
+                        hiddenContacts = contacts + wxId
+                    }
+                } else if (wxId in contacts) {
+                    hiddenContacts = contacts - wxId
+                }
             }
         }
     }
 
+    private fun currentChatTarget(chatFooter: ChatFooter): String? {
+        if (!chatFooter.isShown || !chatFooter.hasWindowFocus()) return null
+        return WeCurrentConversationApi.talkerFor(chatFooter)
+            ?: (chatFooter.context.baseActivity as? ChattingUI)
+                ?.intent?.getStringExtra("Chat_User")?.takeIf { it.isNotBlank() }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun leaveHiddenChat(chatFooter: ChatFooter, wxId: String) {
+        val activity = chatFooter.context.baseActivity ?: return
+        // Let the input callback finish before leaving the chat. Recheck in case the page changed.
+        chatFooter.post {
+            if (activity.isFinishing || activity.isDestroyed || !isActive ||
+                !Preferences.hiddenContactsMasterEnabled || !isHiddenNow(wxId) ||
+                currentChatTarget(chatFooter) != wxId
+            ) return@post
+            if (activity is ChattingUI) activity.finish() else activity.onBackPressed()
+        }
+    }
+
     override fun onQuery(sql: String): String? {
-        if (isTemporarilyShown) return null
+        if (!sql.contains("SnsInfo", ignoreCase = true) || isTemporarilyShown || !surfaceOn(SURFACE_MOMENTS)) return null
         return rewriteMomentsFeedSql(sql, hiddenContacts)
     }
 
@@ -605,6 +633,7 @@ object HideContacts : ClickableFeature(), IResolveDex, WeChatInputBarApi.IInputB
         }
     }
 
+    @Volatile
     private var temporarilyShown = false
 
     // 搜索框指令的到期自动恢复计时（主进程主线程）。
@@ -1075,6 +1104,16 @@ object HideContacts : ClickableFeature(), IResolveDex, WeChatInputBarApi.IInputB
     internal val methodPatMsgInsert by dexMethod(allowFailure = true) {
         matcher {
             usingEqStrings("MicroMsg.PatMsgExtension", "insert pat msg %d %s %s")
+        }
+    }
+
+    // Newer timelines can query SnsSqliteDB without calling the public WCDB rawQuery.
+    private val methodSnsStorageRawQuery by dexMethod(allowFailure = true) {
+        searchPackages("com.tencent.mm.plugin.sns.storage")
+        matcher {
+            usingEqStrings("rawQuery", "com.tencent.mm.plugin.sns.storage.SnsSqliteDB")
+            paramTypes("java.lang.String", "java.lang.String[]")
+            returnType("android.database.Cursor")
         }
     }
 
