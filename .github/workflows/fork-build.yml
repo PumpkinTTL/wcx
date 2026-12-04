@@ -165,10 +165,7 @@ jobs:
           export WEKIT_KEYSTORE_PASSWORD="$KS_PASS"
           export WEKIT_KEY_ALIAS="$KEY_ALIAS"
           export WEKIT_KEY_PASSWORD="$KEY_PASS"
-          # 注入额外仓库（阿里云镜像），修上游 settings.gradle.kts 里
-          # 第三方插件只有 Gradle Plugin Portal 一个来源、冷缓存时容易解析失败的问题。
-          # 不改上游文件，避免每次 merge upstream 冲突。
-          ./gradlew -I .github/gradle/fork-repositories.init.gradle assembleRelease --warning-mode all --stacktrace
+          ./gradlew assembleRelease --warning-mode all --stacktrace
 
       - name: Collect APKs
         run: |
