@@ -1,0 +1,218 @@
+name: Fork Build
+
+# 本仓库（fork）自用构建流水线。
+#
+# 与上游 .github/workflows/ci.yml 的分工：
+#   - ci.yml        保持上游原样，不修改、不启用（否则推 dev 会自动发 dev-test Release，
+#                   推 master 会自动打 tag 发正式 Release，都会污染本 fork）
+#   - fork-build.yml 本文件：只构建 + 上传 artifact，绝不创建 Release / tag
+#
+# 触发：
+#   - 推送到 dev 分支（本 fork 的开发分支）
+#   - 手动 workflow_dispatch（可选指定分支）
+#
+# 签名：
+#   - 配了 secrets.KEYSTORE_BASE64 等 4 个 secret → 用你自己的固定签名，包可覆盖升级
+#   - 没配 → 自动生成一次性 keystore，只用于出测试包（每次构建签名都变，必须卸载重装）
+
+on:
+  push:
+    branches:
+      - dev
+    paths-ignore:
+      - '**/*.md'
+      - '**/*.txt'
+      - 'docs/**'
+      - '.gitignore'
+      - '.editorconfig'
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: '要构建的分支/标签（留空=当前分支）'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    # 上游注释：正常 30-45 分钟，R8 偶发跑到 85+ 分钟，上限 150 分钟
+    timeout-minutes: 150
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          ref: ${{ inputs.ref || github.ref }}
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+
+      - name: Grant execute permission
+        run: chmod +x gradlew x
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@nightly
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android,armv7-linux-androideabi,i686-linux-android
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          workspaces: . -> target
+
+      - name: Cache Gradle build cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/configuration-cache
+          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', '**/gradle.properties') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: Install system dependencies
+        run: |
+          sudo dpkg --add-architecture i386
+          sudo apt update -qq
+          sudo apt install -y gcc-multilib || true
+
+      - name: Build native library
+        run: |
+          cargo xtask configure
+          # NDK r30 的 cdefs.h 要求显式 __ANDROID_API__；bindgen 默认传无版本 target
+          # 会重置 __ANDROID_API__，解析 sysroot 头文件时报
+          # "Unversioned target triples are not supported!"。兜底改写生成的 config.toml。
+          CFG_FILE="app/src/main/rust/wekit-native/.cargo/config.toml"
+          sed -i \
+            -e 's|BINDGEN_EXTRA_CLANG_ARGS_\([A-Za-z0-9_-]*\) = "--sysroot=\([^"]*\)"|BINDGEN_EXTRA_CLANG_ARGS_\1 = "--sysroot=\2 -D__ANDROID_API__=28"|' \
+            -e 's|BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android = "\("[^"]*\)"|BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android = "\1 --target=aarch64-linux-android28"|' \
+            -e 's|BINDGEN_EXTRA_CLANG_ARGS_x86_64_linux_android = "\("[^"]*\)"|BINDGEN_EXTRA_CLANG_ARGS_x86_64_linux_android = "\1 --target=x86_64-linux-android28"|' \
+            -e 's|BINDGEN_EXTRA_CLANG_ARGS_armv7-linux-androideabi = "\("[^"]*\)"|BINDGEN_EXTRA_CLANG_ARGS_armv7-linux-androideabi = "\1 --target=armv7a-linux-androideabi28"|' \
+            -e 's|BINDGEN_EXTRA_CLANG_ARGS_i686-linux-android = "\("[^"]*\)"|BINDGEN_EXTRA_CLANG_ARGS_i686-linux-android = "\1 --target=i686-linux-android28"|' \
+            "$CFG_FILE"
+          grep 'BINDGEN_EXTRA' "$CFG_FILE"
+          cargo xtask build --native-only
+
+      - name: Prepare keystore
+        id: keystore
+        run: |
+          KS_FILE="$RUNNER_TEMP/fork-keystore.jks"
+          CRED_FILE="$RUNNER_TEMP/keystore-creds.env"
+
+          if [ -n "${{ secrets.KEYSTORE_BASE64 }}" ]; then
+            # ── 用自己的固定签名 ──────────────────────────────────────
+            echo "::group::Decoding keystore from Secrets"
+            echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > "$KS_FILE"
+            KS_SIZE=$(stat -c%s "$KS_FILE")
+            echo "Keystore size: ${KS_SIZE} bytes"
+            if [ "$KS_SIZE" -lt 100 ]; then
+              echo "::error::keystore 解码后只有 ${KS_SIZE} 字节，KEYSTORE_BASE64 可能不对"
+              exit 1
+            fi
+            KS_LOADED=false
+            for STORE_TYPE in PKCS12 JKS; do
+              if keytool -list -keystore "$KS_FILE" -storetype "$STORE_TYPE" \
+                   -storepass "${{ secrets.STORE_PASSWORD }}" \
+                   -alias "${{ secrets.KEY_ALIAS }}" >/dev/null 2>&1; then
+                echo "Keystore OK (type=${STORE_TYPE})"
+                KS_LOADED=true
+                break
+              fi
+            done
+            if [ "$KS_LOADED" != true ]; then
+              echo "::error::keystore 存在但打不开 —— 检查 STORE_PASSWORD / KEY_ALIAS"
+              exit 1
+            fi
+            echo "KS_PASS=${{ secrets.STORE_PASSWORD }}" > "$CRED_FILE"
+            echo "KEY_ALIAS=${{ secrets.KEY_ALIAS }}" >> "$CRED_FILE"
+            echo "KEY_PASS=${{ secrets.KEY_PASSWORD }}" >> "$CRED_FILE"
+            echo "mode=fixed" >> $GITHUB_OUTPUT
+            echo "::endgroup::"
+          else
+            # ── 没配 secret：生成一次性 keystore，保证能出测试包 ──────
+            echo "::warning::未配置 KEYSTORE_BASE64 —— 使用一次性签名。本次产出的 APK 无法覆盖上一次安装，必须卸载重装。"
+            echo "::warning::要固定签名，见仓库根 FORK.md 的「签名」一节。"
+            keytool -genkeypair -v \
+              -keystore "$KS_FILE" -storetype PKCS12 \
+              -alias wcx -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass forkbuild -keypass forkbuild \
+              -dname "CN=WCX Fork, OU=Fork, O=Fork, L=NA, ST=NA, C=CN"
+            echo "KS_PASS=forkbuild" > "$CRED_FILE"
+            echo "KEY_ALIAS=wcx" >> "$CRED_FILE"
+            echo "KEY_PASS=forkbuild" >> "$CRED_FILE"
+            echo "mode=ephemeral" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Build Release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WEKIT_KEYSTORE_FILE: ${{ runner.temp }}/fork-keystore.jks
+        run: |
+          source "$RUNNER_TEMP/keystore-creds.env"
+          export WEKIT_KEYSTORE_PASSWORD="$KS_PASS"
+          export WEKIT_KEY_ALIAS="$KEY_ALIAS"
+          export WEKIT_KEY_PASSWORD="$KEY_PASS"
+          ./gradlew assembleRelease --warning-mode all --stacktrace
+
+      - name: Collect APKs
+        run: |
+          mkdir -p dist/apk
+          find app/build/outputs/apk -type f -name '*.apk' -exec cp -v {} dist/apk/ \;
+          echo "Collected:"; ls -1 dist/apk
+
+      - name: Collect mappings
+        run: |
+          mkdir -p dist/mapping
+          for m in app/build/outputs/mapping/*/mapping.txt; do
+            [ -f "$m" ] || continue
+            cp -v "$m" "dist/mapping/mapping-$(basename "$(dirname "$m")").txt"
+          done
+          ls -1 dist/mapping || echo "(no mappings)"
+
+      - name: Write build summary
+        run: |
+          {
+            echo "## Fork Build"
+            echo ""
+            echo "- 分支: \`${GITHUB_REF_NAME}\`"
+            echo "- 提交: \`$(git rev-parse --short HEAD)\`"
+            echo "- 签名: **${{ steps.keystore.outputs.mode }}**"
+            if [ "${{ steps.keystore.outputs.mode }}" = "ephemeral" ]; then
+              echo ""
+              echo "> ⚠️ 一次性签名：本包不能覆盖上一次安装，装之前先卸载。"
+              echo "> 要固定签名，按 \`FORK.md\` 配置 4 个 secret。"
+            fi
+            echo ""
+            echo "### 产物"
+            for f in dist/apk/*.apk; do
+              echo "- \`$(basename "$f")\` ($(du -h "$f" | cut -f1))"
+            done
+          } >> $GITHUB_STEP_SUMMARY
+
+      - name: Upload APKs
+        uses: actions/upload-artifact@v7
+        with:
+          name: wcx-fork-apk-${{ github.sha }}
+          path: dist/apk/*.apk
+          retention-days: 30
+
+      - name: Upload mappings
+        uses: actions/upload-artifact@v7
+        with:
+          name: wcx-fork-mapping-${{ github.sha }}
+          path: dist/mapping/*.txt
+          retention-days: 30
+          if-no-files-found: ignore
