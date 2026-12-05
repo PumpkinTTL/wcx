@@ -28,6 +28,7 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.Johnny.wcx.ai.group.GroupDigestStore
+import com.Johnny.wcx.constants.Preferences
 import com.composables.icons.materialsymbols.MaterialSymbols
 import com.composables.icons.materialsymbols.outlined.Summarize
 import com.Johnny.wcx.utils.HostInfo
@@ -48,8 +49,7 @@ import com.Johnny.wcx.ui.utils.theme.ThemeSettings
  * 插进去会随版本改动错位，行内注入还会遇到列表回收复用的问题。View 只有 48dp，
  * 方块外的触摸自然落到微信自己的控件上，不需要 `FLAG_NOT_TOUCH_MODAL`。
  *
- * 可见性靠一份 400ms 轮询：只有微信首页、且面板没打开时才显示。侧边栏功能开着时它的
- * 轮询已经在扫同一棵 decor 树，这里就跳过自己那次判断（见 [sync]）。
+ * 开关开启时，每 400ms 检查微信首页会话列表是否可见。
  */
 object GroupDigestEntry {
 
@@ -100,7 +100,7 @@ object GroupDigestEntry {
     }
 
     private fun onResume(act: Activity) {
-        if (act.javaClass.name != LAUNCHER) return
+        if (act.javaClass.name != LAUNCHER || !Preferences.showHomeGroupDigestButton) return
         attach(act)
         startPolling(act)
     }
@@ -111,10 +111,7 @@ object GroupDigestEntry {
         detach()
     }
 
-    /**
-     * 每 400ms 判一次：Tab 切换不发 Activity 生命周期，只能轮询。
-     * 侧边栏的轮询在跑时交给它，避免同一个 decor 树被扫两遍。
-     */
+    /** Tab 切换不触发 Activity 的恢复和暂停回调。 */
     private fun startPolling(act: Activity) {
         if (polling) return
         polling = true
@@ -124,7 +121,7 @@ object GroupDigestEntry {
             override fun run() {
                 if (!polling) return
                 sync(act, isHomeTabVisible(act))
-                h.postDelayed(this, POLL_MS)
+                if (polling) h.postDelayed(this, POLL_MS)
             }
         })
     }
@@ -136,6 +133,11 @@ object GroupDigestEntry {
     }
 
     fun sync(act: Activity, visible: Boolean) {
+        if (!Preferences.showHomeGroupDigestButton) {
+            stopPolling()
+            detach()
+            return
+        }
         val current = root
         if (current == null) {
             if (visible) attach(act)

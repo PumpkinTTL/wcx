@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.Johnny.wcx.features.ai.AiConfig
 import com.Johnny.wcx.ai.AutoIncrementalScheduler
+import com.Johnny.wcx.constants.Preferences
 import com.Johnny.wcx.features.items.chat.AiCueSound
 import com.Johnny.wcx.features.items.chat.ChatAiSummary
 import com.Johnny.wcx.preferences.WePrefs
@@ -240,7 +241,17 @@ internal fun AiCueSettings(
         // 需要用户决定的开关都在这一张卡里，不再散落在功能列表。
         var gestureEnabled by remember { mutableStateOf(AiConfig.isSuggestGestureEnabled) }
         var summaryEnabled by remember { mutableStateOf(ChatAiSummary.isEnabled) }
+        var showHomeGroupDigest by remember { mutableStateOf(Preferences.showHomeGroupDigestButton) }
         SoftCard(contentPadding = 0) {
+            AiSwitchRow(
+                title = "显示首页群总结按钮",
+                subtitle = "在微信首页搜索图标左侧显示",
+                checked = showHomeGroupDigest,
+                onCheckedChange = {
+                    Preferences.showHomeGroupDigestButton = it
+                    showHomeGroupDigest = it
+                },
+            )
             AiSwitchRow(
                 title = "双击建议",
                 subtitle = "聊天页双击屏幕弹出 AI 建议卡（关掉后双击不响应）",

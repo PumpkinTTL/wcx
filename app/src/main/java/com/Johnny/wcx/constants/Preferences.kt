@@ -49,6 +49,7 @@ object Preferences {
             ?: DEFAULT_SETTINGS_CHAT_COMMAND
         set(value) { storedSettingsChatCommand = value }
     var resetDexCacheOnHotUpdate by prefOption(RESET_DEX_ON_HOT_UPDATE, false)
+    var showHomeGroupDigestButton by prefOption("show_home_group_digest_button", false)
 
     // ALWAYS check whether sender is group chat!!!
     var matchGenericWxIdExp by prefOption(MATCH_GENERIC_WXID_EXP, true)
