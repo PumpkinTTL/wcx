@@ -383,11 +383,6 @@ object HideContacts : ClickableFeature(), IResolveDex, WeChatInputBarApi.IInputB
         // --- moments feed ---
 
         WeDatabaseListenerApi.addListener(this)
-        // Run after the Hchat contact filter so its own author condition is preserved.
-        if (!methodSnsStorageRawQuery.isPlaceholder) methodSnsStorageRawQuery.hookBefore(priority = 49) {
-            val sql = args[0] as? String ?: return@hookBefore
-            onQuery(sql)?.let { args[0] = it }
-        }
 
         // --- notification ---
         //
@@ -1104,16 +1099,6 @@ object HideContacts : ClickableFeature(), IResolveDex, WeChatInputBarApi.IInputB
     internal val methodPatMsgInsert by dexMethod(allowFailure = true) {
         matcher {
             usingEqStrings("MicroMsg.PatMsgExtension", "insert pat msg %d %s %s")
-        }
-    }
-
-    // Newer timelines can query SnsSqliteDB without calling the public WCDB rawQuery.
-    private val methodSnsStorageRawQuery by dexMethod(allowFailure = true) {
-        searchPackages("com.tencent.mm.plugin.sns.storage")
-        matcher {
-            usingEqStrings("rawQuery", "com.tencent.mm.plugin.sns.storage.SnsSqliteDB")
-            paramTypes("java.lang.String", "java.lang.String[]")
-            returnType("android.database.Cursor")
         }
     }
 

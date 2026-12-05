@@ -4,12 +4,43 @@ import com.tencent.mm.plugin.sns.ui.SnsCommentFooter
 import com.tencent.mm.protocal.protobuf.SnsObject
 import dev.ujhhgtg.reflekt.reflekt
 import dev.ujhhgtg.reflekt.utils.makeAccessible
+import com.Johnny.wcx.dexkit.abc.IResolveDex
+import com.Johnny.wcx.dexkit.dsl.dexMethod
+import com.Johnny.wcx.features.core.ApiFeature
+import com.Johnny.wcx.features.core.Feature
 import com.Johnny.wcx.features.items.contacts.HideContacts
 import com.Johnny.wcx.utils.WeLogger
 import com.Johnny.wcx.utils.reflection.BString
 import java.util.LinkedList
 
 private const val TAG = "HideContacts.Moments"
+
+@Feature(
+    name = "密友朋友圈查询适配",
+    categories = ["API"],
+    description = "为新版朋友圈信息流提供密友过滤",
+)
+internal object HiddenContactsMomentsFeed : ApiFeature(), IResolveDex {
+    // This optional lookup has its own cache so upgrades do not block the other contact hooks.
+    private val methodSnsStorageRawQuery by dexMethod(allowFailure = true) {
+        searchPackages("com.tencent.mm.plugin.sns.storage")
+        matcher {
+            usingEqStrings("rawQuery", "com.tencent.mm.plugin.sns.storage.SnsSqliteDB")
+            paramTypes("java.lang.String", "java.lang.String[]")
+            returnType("android.database.Cursor")
+        }
+    }
+
+    override fun onEnable() {
+        if (methodSnsStorageRawQuery.isPlaceholder) return
+        // Run after Hchat's filter so its author condition is preserved.
+        methodSnsStorageRawQuery.hookBefore(priority = 49) {
+            if (!HideContacts.isActive) return@hookBefore
+            val sql = args[0] as? String ?: return@hookBefore
+            HideContacts.onQuery(sql)?.let { args[0] = it }
+        }
+    }
+}
 
 /** Every Moments-side surface a hidden contact can leak through. */
 internal fun HideContacts.installMomentsHooks() {
