@@ -165,7 +165,10 @@ jobs:
           export WEKIT_KEYSTORE_PASSWORD="$KS_PASS"
           export WEKIT_KEY_ALIAS="$KEY_ALIAS"
           export WEKIT_KEY_PASSWORD="$KEY_PASS"
-          ./gradlew assembleRelease --warning-mode all --stacktrace
+          # The public runner has room for a larger heap; serialize the memory-heavy release tasks.
+          gradle_jvm_args="$(sed -n 's/^org\.gradle\.jvmargs=//p' gradle.properties)"
+          ./gradlew assembleRelease --max-workers=1 \
+            "-Dorg.gradle.jvmargs=${gradle_jvm_args/-Xmx6g/-Xmx9g}" --warning-mode all --stacktrace
 
       - name: Collect APKs
         run: |
