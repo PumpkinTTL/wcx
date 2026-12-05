@@ -165,7 +165,11 @@ object HideContacts : ClickableFeature(), IResolveDex, WeChatInputBarApi.IInputB
             WePrefs.putStringSet(KEY_CONTACTS, value)
             if (surfaceOn(SURFACE_MUTE)) {
                 for (convId in newlyHidden) {
-                    WeConversationApi.setDnd(convId, true)
+                    try {
+                        WeConversationApi.setDnd(convId, true)
+                    } catch (e: Exception) {
+                        WeLogger.w(TAG, "自动免打扰失败，已保留密友名单变更", e)
+                    }
                 }
             }
             WeConversationApi.reloadConversations()
@@ -488,26 +492,44 @@ object HideContacts : ClickableFeature(), IResolveDex, WeChatInputBarApi.IInputB
             Preferences.HIDDEN_CONTACT_HIDE -> {
                 val wxId = currentChatTarget(chatFooter)
                 chatFooter.lastText = ""
+                val wasTemporarilyShown = temporarilyShown
                 setTemporarilyShown(false)
-                if (wxId != null && isHiddenNow(wxId)) {
-                    leaveHiddenChat(chatFooter, wxId)
-                }
+                val hiddenTarget = wxId?.takeIf(::isHiddenNow)
+                showToast(chatFooter.context, if (wasTemporarilyShown || hiddenTarget != null) {
+                    "已恢复隐藏联系人"
+                } else {
+                    "没有需要恢复的隐藏联系人"
+                })
+                if (hiddenTarget != null) leaveHiddenChat(chatFooter, hiddenTarget)
             }
 
             Preferences.HIDDEN_CONTACT_ADD, Preferences.HIDDEN_CONTACT_DELETE -> {
                 val wxId = currentChatTarget(chatFooter)
                 chatFooter.lastText = ""
-                if (wxId == null || wxId.isGroupChatWxId || wxId == WeApi.selfWxId) return
-                val contacts = hiddenContacts
-                if (text == Preferences.HIDDEN_CONTACT_ADD) {
-                    if (wxId !in contacts && WeDatabaseApi.getFriend(wxId)?.wxId == wxId) {
-                        hiddenContacts = contacts + wxId
-                    }
-                } else if (wxId in contacts) {
-                    hiddenContacts = contacts - wxId
+                val message = if (wxId == null || wxId.isGroupChatWxId || wxId == WeApi.selfWxId) {
+                    "请在好友单聊中使用此命令"
+                } else {
+                    updateHiddenContact(chatFooter, wxId, add = text == Preferences.HIDDEN_CONTACT_ADD)
                 }
+                showToast(chatFooter.context, message)
             }
         }
+    }
+
+    private fun updateHiddenContact(chatFooter: ChatFooter, wxId: String, add: Boolean): String {
+        val contacts = hiddenContacts
+        val alreadyListed = wxId in contacts
+        if (add == alreadyListed) return if (add) "当前好友已在密友名单中" else "当前联系人不在密友名单中"
+        if (add && WeDatabaseApi.getFriend(wxId)?.wxId != wxId) return "未能确认当前好友，未加入密友名单"
+
+        hiddenContacts = if (add) contacts + wxId else contacts - wxId
+        if ((wxId in hiddenContacts) != add) return "密友名单保存失败"
+        if (!add) return "已移出密友名单"
+        if (!surfaceOn(SURFACE_CONVERSATIONS)) return "已加入密友名单，主页会话隐藏未开启"
+
+        setTemporarilyShown(false)
+        leaveHiddenChat(chatFooter, wxId)
+        return "已加入密友名单"
     }
 
     private fun currentChatTarget(chatFooter: ChatFooter): String? {
@@ -517,7 +539,6 @@ object HideContacts : ClickableFeature(), IResolveDex, WeChatInputBarApi.IInputB
                 ?.intent?.getStringExtra("Chat_User")?.takeIf { it.isNotBlank() }
     }
 
-    @Suppress("DEPRECATION")
     private fun leaveHiddenChat(chatFooter: ChatFooter, wxId: String) {
         val activity = chatFooter.context.baseActivity ?: return
         // Let the input callback finish before leaving the chat. Recheck in case the page changed.
@@ -526,7 +547,20 @@ object HideContacts : ClickableFeature(), IResolveDex, WeChatInputBarApi.IInputB
                 !Preferences.hiddenContactsMasterEnabled || !isHiddenNow(wxId) ||
                 currentChatTarget(chatFooter) != wxId
             ) return@post
-            if (activity is ChattingUI) activity.finish() else activity.onBackPressed()
+            when (activity) {
+                is LauncherUI -> {
+                    // LauncherUI is the root Activity. Its back action can background the entire task.
+                    runCatching {
+                        val closeChatting = activity.reflekt().firstMethodOrNull {
+                            name = "closeChatting"
+                            parameters(Boolean::class)
+                            superclass()
+                        } ?: return@post
+                        closeChatting.invoke(true)
+                    }.onFailure { WeLogger.w(TAG, "failed to close embedded chatting page", it) }
+                }
+                is ChattingUI -> if (activity.isTaskRoot) exitToMainActivity() else activity.finish()
+            }
         }
     }
 
